@@ -1,0 +1,200 @@
+# frozen_string_literal: true
+
+require "digest"
+require "fileutils"
+require "open3"
+require "tmpdir"
+require "securerandom"
+
+module WorkspaceRunner
+  class ProjectTerminal
+    class Unavailable < StandardError; end
+
+    DEFAULT_IMAGE = "ruby:4.0.4-bookworm"
+    MAX_COMMAND_BYTES = 8 * 1024
+    MAX_OUTPUT_BYTES = 32 * 1024
+    COMMAND_SECONDS = 45
+    TRANSPORT_SECONDS = 60
+    CLEANUP_SECONDS = 5
+    UNPRIVILEGED_ID = 65534
+    DOCKER_PATH = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+    UUID = /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/
+    GIT_CONTEXT = "Git starts from a filtered project snapshot. Files, changes, and Git history persist for this conversation and project. The terminal worktree and host workspace files are independent."
+
+    BOOTSTRAP = <<~SH.freeze
+      set -eu
+      git init --quiet --template= .
+      git config user.name Workspace
+      git config user.email workspace@localhost
+      git -c core.hooksPath=/dev/null add --force -- .
+      git -c core.hooksPath=/dev/null commit --quiet --allow-empty --message="Project snapshot"
+    SH
+
+    def initialize(workspace, state_directory:, conversation_id:, image: ENV.fetch("WORKSPACE_RUNNER_TERMINAL_IMAGE", DEFAULT_IMAGE))
+      @workspace = workspace
+      unless conversation_id.is_a?(String) && conversation_id.ascii_only? && UUID.match?(conversation_id)
+        raise ArgumentError, "Invalid workspace conversation ID"
+      end
+
+      @conversation_id = conversation_id.dup.freeze
+      @state_directory = state_directory
+      @image = image
+      unless image.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_.:\/@-]{0,254}\z/)
+        raise ArgumentError, "Invalid project terminal image reference"
+      end
+    end
+
+    def run(project, command, host_files: [])
+      unless command.is_a?(String) && (1..MAX_COMMAND_BYTES).cover?(command.bytesize) && !command.include?("\0")
+        raise ArgumentError, "Specify a shell command of up to #{MAX_COMMAND_BYTES} bytes"
+      end
+      raise ArgumentError, "Host files must be an array of project-relative paths" unless host_files.is_a?(Array)
+
+      identity = @workspace.project_identity(project)
+      session_key = Digest::SHA256.hexdigest([@conversation_id, project, *identity].join("\0"))
+      root = private_directory(File.join(File.realpath(@state_directory), "terminals"))
+      session = private_directory(File.join(root, session_key))
+      container_name = "zoe-terminal-#{Digest::SHA256.hexdigest(session)}"
+      lock_path = File.join(session, "lock")
+      File.open(lock_path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
+        lock.flock(File::LOCK_EX)
+        ensure_project_identity(project, identity)
+        endpoint = docker_endpoint
+        Dir.mktmpdir("docker-", session) do |config|
+          docker = ["docker", "--config", config, "--host", endpoint]
+          worktree = File.join(session, "project")
+          initialize_worktree(docker, session, worktree, project, identity) unless File.directory?(worktree)
+          host_export = export_host_files(config, project, identity, host_files) unless host_files.empty?
+          ensure_project_identity(project, identity)
+          result = run_container(docker, container_name, worktree,
+            ["timeout", "--kill-after=2", COMMAND_SECONDS.to_s, "/bin/sh", "-c", command], host_export: host_export)
+          result.merge(git_context: GIT_CONTEXT)
+        end
+      end
+    end
+
+    private
+
+    def private_directory(path)
+      begin
+        Dir.mkdir(path, 0o700)
+      rescue Errno::EEXIST
+        # The directory is shared by runner instances using the same state.
+      end
+      stat = File.lstat(path)
+      unless stat.directory? && stat.uid == Process.euid && (stat.mode & 0o077).zero?
+        raise Unavailable, "Project terminal state directory must be private to the runner"
+      end
+
+      path
+    end
+
+    def ensure_project_identity(project, identity)
+      unless @workspace.project_identity(project) == identity
+        raise Workspace::AccessDenied, "Workspace project changed during terminal setup"
+      end
+    end
+
+    def initialize_worktree(docker, session, worktree, project, identity)
+      Dir.mktmpdir("initialize-", session) do |temporary|
+        staged = File.join(temporary, "project")
+        Dir.mkdir(staged, 0o700)
+        @workspace.export_project(project, staged, identity: identity)
+        FileUtils.chown_R(UNPRIVILEGED_ID, UNPRIVILEGED_ID, staged) if Process.euid.zero?
+        ensure_project_identity(project, identity)
+        result = run_container(docker, "zoe-terminal-init-#{SecureRandom.hex(12)}", staged, ["/bin/sh", "-c", BOOTSTRAP])
+        unless result[:exit_status] == 0 && !result[:timed_out]
+          raise Unavailable, "Could not initialize project terminal Git baseline: #{result[:stderr]}".strip
+        end
+
+        ensure_project_identity(project, identity)
+        File.rename(staged, worktree)
+      end
+    end
+
+    def export_host_files(temporary, project, identity, paths)
+      destination = File.join(temporary, "host-files")
+      Dir.mkdir(destination, 0o755)
+      @workspace.export_project_files(project, identity, paths, destination)
+      destination
+    end
+
+    def run_container(docker, name, worktree, arguments, host_export: nil)
+      result = execute(docker + docker_arguments(name, worktree, arguments, host_export: host_export), TRANSPORT_SECONDS)
+      result
+    ensure
+      execute(docker + ["rm", "--force", name], CLEANUP_SECONDS) if result.nil? || result[:timed_out]
+    end
+
+    def docker_endpoint
+      sockets = ["/var/run/docker.sock", File.join(Dir.home, ".docker", "run", "docker.sock")]
+      socket = sockets.find { |path| File.socket?(path) }
+      raise Unavailable, "Project terminal requires a running local Docker daemon" unless socket
+
+      "unix://#{socket}"
+    end
+
+    def docker_arguments(name, worktree, arguments, host_export:)
+      mounts = ["--mount", bind_mount(worktree, "/project")]
+      mounts.concat(["--mount", bind_mount(host_export, "/host-files", readonly: true)]) if host_export
+      uid, gid = Process.euid.zero? ? [UNPRIVILEGED_ID, UNPRIVILEGED_ID] : [Process.euid, Process.egid]
+      [
+        "run", "--name", name, "--rm", "--pull=never", "--init", "--log-driver=none",
+        "--network=none", "--ipc=private", "--read-only", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=1g", "--cpus=2",
+        "--ulimit=fsize=536870912:536870912", "--user=#{uid}:#{gid}",
+        "--env=HOME=/tmp", "--env=GIT_CONFIG_NOSYSTEM=1",
+        "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777",
+        *mounts, "--workdir=/project", "--entrypoint=/usr/bin/env", @image, *arguments
+      ]
+    end
+
+    def bind_mount(source, target, readonly: false)
+      options = ["type=bind", "source=#{source}", "target=#{target}"]
+      options << "readonly" if readonly
+      options.map do |option|
+        # Docker parses mount options as CSV.
+        option.match?(/[",\r\n]/) ? %Q("#{option.gsub('"', '""')}") : option
+      end.join(",")
+    end
+
+    def execute(arguments, seconds)
+      result = { stdout: +"".b, stderr: +"".b, exit_status: nil, timed_out: false, truncated: false }
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+
+      Open3.popen3({ "PATH" => DOCKER_PATH }, *arguments, unsetenv_others: true) do |stdin, stdout, stderr, process|
+        stdin.close
+        streams = { stdout => result[:stdout], stderr => result[:stderr] }
+        until streams.empty? && !process.alive?
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          if remaining <= 0
+            result[:timed_out] = true
+            Process.kill("KILL", process.pid) if process.alive?
+            break
+          end
+
+          readable = IO.select(streams.keys, nil, nil, streams.empty? ? [remaining, 0.05].min : remaining)
+          readable&.first&.each do |stream|
+            chunk = stream.read_nonblock(4096, exception: false)
+            if chunk.nil?
+              streams.delete(stream)
+            elsif chunk != :wait_readable
+              buffer = streams.fetch(stream)
+              available = MAX_OUTPUT_BYTES - buffer.bytesize
+              result[:truncated] = true if chunk.bytesize > available
+              buffer << chunk.byteslice(0, available)
+            end
+          end
+        end
+
+        result[:exit_status] = process.value.exitstatus
+        result[:timed_out] ||= result[:exit_status] == 124
+      end
+      result[:stdout] = result[:stdout].force_encoding(Encoding::UTF_8).scrub
+      result[:stderr] = result[:stderr].force_encoding(Encoding::UTF_8).scrub
+      result
+    rescue Errno::ENOENT
+      raise Unavailable, "Project terminal requires a local Docker installation"
+    end
+  end
+end

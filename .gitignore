@@ -1,0 +1,7 @@
+/.bundle/
+/.env
+/.env.*
+!/.env.example
+/.runner-state/
+/tmp/
+/vendor/bundle/
