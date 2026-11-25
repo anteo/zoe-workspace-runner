@@ -11,9 +11,9 @@ raise ArgumentError, "Set DEEPSEEK_API_KEY" if api_key.strip.empty?
 timeout = Integer(ENV.fetch("WORKSPACE_RUNNER_TIMEOUT", "90"), 10)
 raise ArgumentError, "WORKSPACE_RUNNER_TIMEOUT must be positive" unless timeout.positive?
 
-bind_host = ENV.fetch("WORKSPACE_RUNNER_BIND", "127.0.0.1")
-allowed_hosts = ENV.fetch("WORKSPACE_RUNNER_ALLOWED_HOSTS", "").split(",").map(&:strip).reject(&:empty?)
-allowed_hosts << bind_host
+bind_addresses = ENV.fetch("WORKSPACE_RUNNER_BIND", "127.0.0.1")
+allowed_hosts = [bind_addresses, ENV.fetch("WORKSPACE_RUNNER_ALLOWED_HOSTS", "")]
+  .flat_map { |addresses| addresses.split(",") }.map(&:strip).reject(&:empty?).uniq
 state_directory = ENV.fetch("WORKSPACE_RUNNER_STATE_DIR", File.join(__dir__, ".runner-state"))
 store = WorkspaceRunner::TaskStore.new(state_directory, workspace_root: root)
 workspace = WorkspaceRunner::Workspace.new(root, state_directory: store.directory)

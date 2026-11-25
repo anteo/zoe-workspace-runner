@@ -24,18 +24,35 @@ The MCP endpoint is `http://127.0.0.1:7331/mcp` by default. Each request authent
 | --- | --- |
 | `DEEPSEEK_MODEL` | `deepseek-v4-flash` |
 | `DEEPSEEK_API_URL` | `https://api.deepseek.com/chat/completions` |
-| `WORKSPACE_RUNNER_BIND` | `127.0.0.1` |
+| `WORKSPACE_RUNNER_BIND` | `127.0.0.1`. Separate multiple bind addresses with commas. |
 | `WORKSPACE_RUNNER_PORT` | `7331` |
-| `WORKSPACE_RUNNER_ALLOWED_HOSTS` | Loopback names and the configured bind host |
+| `WORKSPACE_RUNNER_ALLOWED_HOSTS` | Loopback names and the configured bind hosts |
 | `WORKSPACE_RUNNER_STATE_DIR` | `.runner-state` in this repository |
 | `WORKSPACE_RUNNER_TIMEOUT` | 90 seconds of active work per task |
 | `WORKSPACE_RUNNER_TERMINAL_IMAGE` | `ruby:4.0.4-bookworm` |
+
+## Run at login on macOS
+
+Copy [the example LaunchAgent](config/launchd/com.anteo.zoe-workspace-runner.plist) to `~/Library/LaunchAgents/com.anteo.zoe-workspace-runner.plist`. Replace the placeholders with absolute paths to the runner, an existing logs directory, and the RVM environment file for the installed Ruby and gemset. With another Ruby manager, update `ProgramArguments` to run `bin/server` with its Ruby available. The service loads credentials from the runner's `.env`.
+
+To listen on both loopback and the local network, set `WORKSPACE_RUNNER_BIND` in the plist to a list such as `127.0.0.1,192.168.1.46`. Use the Mac's reserved LAN address. Stop any manually started runner before loading the LaunchAgent.
+
+```sh
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.anteo.zoe-workspace-runner.plist
+```
+
+Use these commands when you need to restart or unload the service.
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/com.anteo.zoe-workspace-runner"
+launchctl bootout "gui/$(id -u)/com.anteo.zoe-workspace-runner"
+```
 
 ## Connect Zoe
 
 In Zoe, open **Settings → MCP Servers → Workspace Runner**, enter the MCP endpoint, and enable the connector. Configure the same token in the Zoe web and worker environments with `WORKSPACE_RUNNER_TOKEN`, or set the connector's `Authorization` header in its configuration.
 
-When Zoe and the runner are on different machines, route the connection over an SSH tunnel or an HTTPS reverse proxy. If the proxy forwards its public hostname, add that hostname to `WORKSPACE_RUNNER_ALLOWED_HOSTS`. Separate multiple hostnames with commas.
+When Zoe's worker can reach the Mac directly on a trusted local network, use the Mac's LAN address in the MCP URL. For other networks, route the connection over an SSH tunnel or an HTTPS reverse proxy. If the proxy forwards its public hostname, add that hostname to `WORKSPACE_RUNNER_ALLOWED_HOSTS`. Separate multiple hostnames with commas.
 
 ## MCP tools
 

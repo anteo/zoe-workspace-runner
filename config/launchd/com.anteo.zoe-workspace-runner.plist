@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.anteo.zoe-workspace-runner</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>source "$1" &amp;&amp; exec ./bin/server</string>
+    <string>zoe-workspace-runner</string>
+    <string>__RVM_ENVIRONMENT_FILE__</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__RUNNER_DIRECTORY__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+    <key>WORKSPACE_RUNNER_BIND</key>
+    <string>127.0.0.1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__LOG_DIRECTORY__/server.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIRECTORY__/error.log</string>
+</dict>
+</plist>
