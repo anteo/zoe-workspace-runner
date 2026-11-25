@@ -18,7 +18,7 @@ module WorkspaceRunner
 
       server.define_tool(
         name: "start_task",
-        description: "Queue a task to inspect or modify files in the host workspace or run shell and local Git commands in the dialog's private project checkout. The checkout imports host files on first use and preserves changes across tasks in the dialog. Supply conversation_id to continue a dialog, or omit it to start one.",
+        description: "Queue a task to inspect or modify workstation project files, read the original repository's commit history, or run commands in the dialog's private checkout. Supply conversation_id to continue a dialog, or omit it to start one.",
         annotations: { read_only_hint: false, destructive_hint: true, open_world_hint: true },
         input_schema: {
           type: "object",

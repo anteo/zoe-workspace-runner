@@ -60,6 +60,8 @@ The state directory belongs to one workspace installation. Keep it private to th
 
 ## Project terminal
 
+To ask for recent commits from the original workstation repository, use the `git_history` tool through Zoe. It returns commit hashes, author dates and subjects from the project's current `HEAD`. Use `next_offset` to read an earlier page. The workstation needs Git and the shared project must contain its own `.git` directory. Git metadata used by the tool stays on the workstation. The returned commit fields can be sent to the model provider.
+
 Start a local Docker daemon on the workstation and install the terminal image once:
 
 ```sh

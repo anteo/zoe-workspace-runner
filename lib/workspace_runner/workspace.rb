@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fiddle"
+require_relative "git_history"
 require_relative "project_snapshot"
 require "securerandom"
 
@@ -92,6 +93,18 @@ module WorkspaceRunner
     def close
       @projects.each_value { |_, directory| directory.close }
       @root.close
+    end
+
+    def git_history(project, limit: 15, offset: 0)
+      with_project(project) do |directory|
+        with_entry(directory, ".git") do |metadata|
+          unless metadata.stat.directory?
+            raise AccessDenied, "Git history requires a .git directory in the workstation project"
+          end
+
+          GitHistory.read(metadata, limit: limit, offset: offset).merge(project: project)
+        end || raise(AccessDenied, "Git history requires a .git directory in the workstation project")
+      end
     end
 
     def list(path)
