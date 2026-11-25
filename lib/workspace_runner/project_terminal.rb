@@ -11,10 +11,10 @@ module WorkspaceRunner
     class Unavailable < StandardError; end
 
     DEFAULT_IMAGE = "ruby:4.0.4-bookworm"
-    MAX_COMMAND_BYTES = 8 * 1024
-    MAX_OUTPUT_BYTES = 32 * 1024
-    COMMAND_SECONDS = 45
-    TRANSPORT_SECONDS = 60
+    MAX_COMMAND_BYTES = 256 * 1024
+    MAX_OUTPUT_BYTES = 128 * 1024
+    COMMAND_SECONDS = 100
+    TRANSPORT_SECONDS = 115
     CLEANUP_SECONDS = 5
     UNPRIVILEGED_ID = 65534
     DOCKER_PATH = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
@@ -64,10 +64,18 @@ module WorkspaceRunner
           docker = ["docker", "--config", config, "--host", endpoint]
           worktree = File.join(session, "project")
           initialize_worktree(docker, session, worktree, project, identity) unless File.directory?(worktree)
-          host_export = export_host_files(config, project, identity, host_files) unless host_files.empty?
+          mounts = []
+          unless host_files.empty?
+            host_export = export_host_files(config, project, identity, host_files)
+            mounts << bind_mount(host_export, "/host-files", readonly: true)
+          end
+          command_file = File.join(config, "command.sh")
+          File.binwrite(command_file, command)
+          File.chmod(0o444, command_file)
+          mounts << bind_mount(command_file, "/workspace-command.sh", readonly: true)
           ensure_project_identity(project, identity)
           result = run_container(docker, container_name, worktree,
-            ["timeout", "--kill-after=2", COMMAND_SECONDS.to_s, "/bin/sh", "-c", command], host_export: host_export)
+            ["timeout", "--kill-after=2", COMMAND_SECONDS.to_s, "/bin/sh", "/workspace-command.sh"], mounts:)
           result.merge(git_context: GIT_CONTEXT)
         end
       end
@@ -119,8 +127,8 @@ module WorkspaceRunner
       destination
     end
 
-    def run_container(docker, name, worktree, arguments, host_export: nil)
-      result = execute(docker + docker_arguments(name, worktree, arguments, host_export: host_export), TRANSPORT_SECONDS)
+    def run_container(docker, name, worktree, arguments, mounts: [])
+      result = execute(docker + docker_arguments(name, worktree, arguments, mounts:), TRANSPORT_SECONDS)
       result
     ensure
       execute(docker + ["rm", "--force", name], CLEANUP_SECONDS) if result.nil? || result[:timed_out]
@@ -134,9 +142,8 @@ module WorkspaceRunner
       "unix://#{socket}"
     end
 
-    def docker_arguments(name, worktree, arguments, host_export:)
-      mounts = ["--mount", bind_mount(worktree, "/project")]
-      mounts.concat(["--mount", bind_mount(host_export, "/host-files", readonly: true)]) if host_export
+    def docker_arguments(name, worktree, arguments, mounts:)
+      project_mount = bind_mount(worktree, "/project")
       uid, gid = Process.euid.zero? ? [UNPRIVILEGED_ID, UNPRIVILEGED_ID] : [Process.euid, Process.egid]
       [
         "run", "--name", name, "--rm", "--pull=never", "--init", "--log-driver=none",
@@ -145,7 +152,8 @@ module WorkspaceRunner
         "--ulimit=fsize=536870912:536870912", "--user=#{uid}:#{gid}",
         "--env=HOME=/tmp", "--env=GIT_CONFIG_NOSYSTEM=1",
         "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777",
-        *mounts, "--workdir=/project", "--entrypoint=/usr/bin/env", @image, *arguments
+        *[project_mount, *mounts].flat_map { |mount| ["--mount", mount] },
+        "--workdir=/project", "--entrypoint=/usr/bin/env", @image, *arguments
       ]
     end
 

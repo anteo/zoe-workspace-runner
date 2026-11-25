@@ -7,7 +7,7 @@ require_relative "../lib/workspace_runner/project_terminal"
 
 class ProjectTerminalTest < Minitest::Test
   class RecordingTerminal < WorkspaceRunner::ProjectTerminal
-    attr_reader :arguments, :snapshot_entries, :snapshot_contents, :worktrees
+    attr_reader :arguments, :snapshot_entries, :snapshot_contents, :worktrees, :command_contents
     attr_accessor :fail_initialization
 
     private
@@ -29,6 +29,8 @@ class ProjectTerminalTest < Minitest::Test
         @snapshot_contents = File.binread(File.join(source, "script"))
       end
       @arguments = arguments
+      command_mount = arguments.each_cons(2).find { |flag, value| flag == "--mount" && value.include?("target=/workspace-command.sh") }
+      @command_contents = File.binread(command_mount.last.split(",").fetch(1).delete_prefix("source=")) if command_mount
       { stdout: "success", stderr: "", exit_status: 0, timed_out: false, truncated: false }
     end
   end
@@ -49,7 +51,7 @@ class ProjectTerminalTest < Minitest::Test
     FileUtils.remove_entry(@temporary)
   end
 
-  def test_mounts_only_a_filtered_snapshot_and_passes_command_as_an_argument
+  def test_mounts_a_filtered_snapshot_and_reads_the_command_from_a_file
     %w[.git .env credentials.yml ignored.pem].each do |name|
       File.write(File.join(@project, name), "private")
     end
@@ -59,14 +61,15 @@ class ProjectTerminalTest < Minitest::Test
     File.unlink(File.join(@project, "script"))
     File.write(File.join(@project, "script"), "new contents")
     terminal = new_terminal
-    command = "printf '%s' \"$(pwd)\""
+    command = "#{'#' * 160_000}\nprintf '%s' \"$(pwd)\""
     result = terminal.run("app", command)
 
     assert_equal 0, result[:exit_status]
     assert_match(/persist for this conversation and project/, result[:git_context])
     assert_equal [".", "hardlink", "script"], terminal.snapshot_entries
     assert_equal "new contents", terminal.snapshot_contents
-    assert_equal command, terminal.arguments.last
+    assert_equal command, terminal.command_contents
+    assert_equal "/workspace-command.sh", terminal.arguments.last
     assert_includes terminal.arguments, "--network=none"
     assert_includes terminal.arguments, "--pull=never"
     mount = terminal.arguments.fetch(terminal.arguments.index("--mount") + 1).split(",")
@@ -123,11 +126,11 @@ class ProjectTerminalTest < Minitest::Test
   def test_caps_each_output_stream_and_keeps_the_exit_status
     terminal = new_terminal(implementation: WorkspaceRunner::ProjectTerminal)
     ruby = RbConfig.ruby
-    result = terminal.send(:execute, [ruby, "-e", "STDOUT.write('a'*40_000); STDERR.write('b'*40_000); exit 7"], 5)
+    result = terminal.send(:execute, [ruby, "-e", "STDOUT.write('a'*150_000); STDERR.write('b'*150_000); exit 7"], 5)
 
     assert_equal 7, result[:exit_status]
-    assert_equal "a" * 32_768, result[:stdout]
-    assert_equal "b" * 32_768, result[:stderr]
+    assert_equal "a" * WorkspaceRunner::ProjectTerminal::MAX_OUTPUT_BYTES, result[:stdout]
+    assert_equal "b" * WorkspaceRunner::ProjectTerminal::MAX_OUTPUT_BYTES, result[:stderr]
     assert result[:truncated]
     refute result[:timed_out]
   end
@@ -150,7 +153,7 @@ class ProjectTerminalTest < Minitest::Test
     assert_equal [snapshot, worktree, worktree], terminal.worktrees
     assert_equal "#!/bin/sh\nprintf 'hello'\n", File.read(File.join(worktree, "script"))
     mounts = terminal.arguments.each_cons(2).filter_map { |flag, value| value.split(",") if flag == "--mount" }
-    assert_equal ["target=/host-files", "readonly"], mounts.last.last(2)
+    assert mounts.any? { |mount| mount.last(2) == ["target=/host-files", "readonly"] }
   end
 
   def test_failed_initialization_can_be_retried

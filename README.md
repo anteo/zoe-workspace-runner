@@ -28,7 +28,7 @@ The MCP endpoint is `http://127.0.0.1:7331/mcp` by default. Each request authent
 | `WORKSPACE_RUNNER_PORT` | `7331` |
 | `WORKSPACE_RUNNER_ALLOWED_HOSTS` | Loopback names and the configured bind hosts |
 | `WORKSPACE_RUNNER_STATE_DIR` | `.runner-state` in this repository |
-| `WORKSPACE_RUNNER_TIMEOUT` | 90 seconds of active work per task |
+| `WORKSPACE_RUNNER_TIMEOUT` | 165 seconds of active work per task |
 | `WORKSPACE_RUNNER_TERMINAL_IMAGE` | `ruby:4.0.4-bookworm` |
 
 ## Run at login on macOS
@@ -61,6 +61,8 @@ When Zoe's worker can reach the Mac directly on a trusted local network, use the
 
 Reusing a request ID with the same task and same conversation argument returns the existing run. Reusing it with different task text or a different conversation argument returns a tool error.
 
+A task can contain up to 128 KiB of UTF-8 text. For exact file contents, give the agent each document separately and let it use the file tools.
+
 Both tools return `runner_id`, `conversation_id`, `run_id`, `status`, `events`, `last_sequence`, and `history_truncated` in `structuredContent`. The same snapshot is available as JSON text. Events are ordered by `sequence` and include `type`, `message`, `at`, and optional `details`. Pass the last seen sequence as `after` to fetch incremental events. Terminal snapshots always include `result` for `completed` or `error` for `failed`, even after the last event has been consumed.
 
 ## Workspace and history
@@ -69,7 +71,7 @@ The model can list directories, read numbered lines, search for literal text, cr
 
 Directory listings include only available entries. The runner omits nested links, links to files, and links pointing back to the workspace root or its ancestors. The tools exclude hard-linked files, hidden paths, common credential names, and the runner's history directory. File size, output, and search traversal are bounded. Workspace excerpts inspected by the model are sent to DeepSeek. Completed file operations take effect immediately and persist if a later step fails.
 
-The runner stores conversations and each run's task, events, result, and local model dialogue as private JSON. Follow-ups replay up to eight recent completed turns within 512 KiB, including their original tool calls and observations. If the latest turn alone exceeds the budget, the next task replays its request and final answer with a note that tool calls and observations were omitted. An unusually large request or answer is shortened to a 32 KiB excerpt. The run reports `history_truncated` when any history is shortened or omitted. Full turns remain in local history.
+The runner stores conversations and each run's task, events, result, and local model dialogue as private JSON. Follow-ups replay up to eight recent completed turns within 512 KiB, including their original tool calls and observations. If the latest turn alone exceeds the budget, the next task replays its request and final answer with a note that tool calls and observations were omitted. An unusually large request or answer is shortened to a 128 KiB excerpt. The run reports `history_truncated` when any history is shortened or omitted. Full turns remain in local history.
 
 Queued tasks resume after restart. An interrupted running task is marked failed and retains its saved history. Failed runs are omitted from follow-up model context.
 
@@ -91,7 +93,7 @@ Working trees are stored under `terminals/` in `WORKSPACE_RUNNER_STATE_DIR`. Kee
 
 Ask Zoe to create a branch, edit a file and commit it in the project terminal. Later, ask her to continue in the same agent dialog and show `git log -1` or `git status`. Terminal commits belong to the dialog's repository. The file tools still read and write the workstation project directly. To bring a later workstation change into the existing terminal, pass the project-relative paths in `host_files` on `run_command`. For example, with `host_files: ["lib/example.rb"]`, the command can compare `lib/example.rb` with `/host-files/lib/example.rb` or copy the supplied file into its working tree.
 
-For project-specific tests, set `WORKSPACE_RUNNER_TERMINAL_IMAGE` to a locally installed image with the required dependencies, including `/bin/sh`, `git`, `cp` and `timeout`. The command runs as an unprivileged user with a 45-second limit, 1 GiB of memory and 32 KiB of output per stream. Project snapshots allow up to 20,000 entries and 128 MiB of file contents. The runner skips hidden and protected paths, nested links, `node_modules`, and top-level `tmp` and `log` directories. In Rails projects it also skips top-level `storage`, which usually contains uploads and local databases.
+For project-specific tests, set `WORKSPACE_RUNNER_TERMINAL_IMAGE` to a locally installed image with the required dependencies, including `/bin/sh`, `git` and `timeout`. The shell accepts scripts up to 256 KiB. It runs as an unprivileged user with a 100-second limit, 1 GiB of memory and 128 KiB of output per stream. Project snapshots allow up to 20,000 entries and 128 MiB of file contents. Snapshot export skips hidden and protected paths, nested links, `node_modules`, and top-level `tmp` and `log` directories. In Rails projects it also skips top-level `storage`, which usually contains uploads and local databases.
 
 ## Tests
 

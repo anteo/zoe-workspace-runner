@@ -56,7 +56,7 @@ module WorkspaceRunner
         stateless: true,
         enable_json_response: true,
         allowed_hosts: allowed_hosts,
-        max_request_bytes: 160_000
+        max_request_bytes: (6 * TaskStore::MAX_TASK_BYTES) + 16_384
       )
     end
 

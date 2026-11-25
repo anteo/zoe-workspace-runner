@@ -12,11 +12,11 @@ module WorkspaceRunner
   class TaskStore
     class InvalidTask < StandardError; end
 
-    MAX_TASK_BYTES = 24_000
+    MAX_TASK_BYTES = 128 * 1024
     MAX_PENDING = 20
     MAX_HISTORY_RUNS = 8
     MAX_HISTORY_BYTES = 512 * 1024
-    MAX_HISTORY_EXCERPT_BYTES = 32 * 1024
+    MAX_HISTORY_EXCERPT_BYTES = 128 * 1024
     UUID = /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/
     PENDING = %w[queued running].freeze
 

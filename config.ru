@@ -8,7 +8,7 @@ token = ENV.fetch("WORKSPACE_RUNNER_TOKEN")
 api_key = ENV.fetch("DEEPSEEK_API_KEY")
 raise ArgumentError, "Set DEEPSEEK_API_KEY" if api_key.strip.empty?
 
-timeout = Integer(ENV.fetch("WORKSPACE_RUNNER_TIMEOUT", "90"), 10)
+timeout = Integer(ENV.fetch("WORKSPACE_RUNNER_TIMEOUT", "165"), 10)
 raise ArgumentError, "WORKSPACE_RUNNER_TIMEOUT must be positive" unless timeout.positive?
 
 bind_addresses = ENV.fetch("WORKSPACE_RUNNER_BIND", "127.0.0.1")
