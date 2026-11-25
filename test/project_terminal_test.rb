@@ -195,6 +195,38 @@ class ProjectTerminalTest < Minitest::Test
     end
   end
 
+  def test_direct_access_rejects_a_project_containing_runner_state
+    terminal = new_terminal(direct_projects: ["app"])
+    error = assert_raises(WorkspaceRunner::Workspace::AccessDenied) { terminal.run("app", "pwd") }
+    assert_match(/overlap the runner's state directory/, error.message)
+  end
+
+  def test_direct_access_writes_to_the_original_project_and_masks_local_credentials
+    terminal_class = WorkspaceRunner::ProjectTerminal
+    state = File.join(@temporary, "direct-state")
+    Dir.mkdir(state)
+    workspace = WorkspaceRunner::Workspace.new(@root, state_directory: state)
+    terminal = terminal_class.new(workspace, state_directory: state, conversation_id: @conversation_id, direct_projects: ["app"])
+    begin
+      terminal.send(:docker_endpoint)
+    rescue WorkspaceRunner::ProjectTerminal::Unavailable => error
+      skip error.message
+    end
+    unless system("docker", "image", "inspect", ENV.fetch("WORKSPACE_RUNNER_TERMINAL_IMAGE", terminal_class::DEFAULT_IMAGE), out: File::NULL, err: File::NULL)
+      skip "Project terminal Docker image is unavailable"
+    end
+
+    File.write(File.join(@project, ".env"), "private")
+    command = "test ! -s .env && test ! -w .env && cat > live.md <<'EOF'\n#{'тест' * 3_000}\nEOF"
+    result = terminal.run("app", command)
+    assert_equal 0, result[:exit_status], result[:stderr]
+    assert_equal "#{'тест' * 3_000}\n", File.read(File.join(@project, "live.md"))
+    assert_equal "private", File.read(File.join(@project, ".env"))
+    assert_match(/original workstation project/, result[:git_context])
+  ensure
+    workspace&.close
+  end
+
   def test_persists_git_across_containers_and_runner_restarts_with_dialog_isolation
     terminal = new_terminal(implementation: WorkspaceRunner::ProjectTerminal)
     begin
@@ -225,7 +257,7 @@ class ProjectTerminalTest < Minitest::Test
 
   private
 
-  def new_terminal(implementation: RecordingTerminal, workspace: @workspace, conversation_id: @conversation_id)
-    implementation.new(workspace, state_directory: @state, conversation_id: conversation_id)
+  def new_terminal(implementation: RecordingTerminal, workspace: @workspace, conversation_id: @conversation_id, direct_projects: [])
+    implementation.new(workspace, state_directory: @state, conversation_id: conversation_id, direct_projects: direct_projects)
   end
 end

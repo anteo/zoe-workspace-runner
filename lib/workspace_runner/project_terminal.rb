@@ -20,6 +20,7 @@ module WorkspaceRunner
     DOCKER_PATH = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
     UUID = /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/
     GIT_CONTEXT = "Git starts from a filtered project snapshot. Files, changes, and Git history persist for this conversation and project. The terminal worktree and host workspace files are independent."
+    DIRECT_CONTEXT = "This terminal uses the original workstation project and its Git repository. File and Git changes take effect on the workstation."
 
     BOOTSTRAP = <<~SH.freeze
       set -eu
@@ -30,7 +31,8 @@ module WorkspaceRunner
       git -c core.hooksPath=/dev/null commit --quiet --allow-empty --message="Project snapshot"
     SH
 
-    def initialize(workspace, state_directory:, conversation_id:, image: ENV.fetch("WORKSPACE_RUNNER_TERMINAL_IMAGE", DEFAULT_IMAGE))
+    def initialize(workspace, state_directory:, conversation_id:, image: ENV.fetch("WORKSPACE_RUNNER_TERMINAL_IMAGE", DEFAULT_IMAGE),
+                   direct_projects: ENV.fetch("WORKSPACE_RUNNER_DIRECT_PROJECTS", "").split(",").map(&:strip))
       @workspace = workspace
       unless conversation_id.is_a?(String) && conversation_id.ascii_only? && UUID.match?(conversation_id)
         raise ArgumentError, "Invalid workspace conversation ID"
@@ -39,6 +41,7 @@ module WorkspaceRunner
       @conversation_id = conversation_id.dup.freeze
       @state_directory = state_directory
       @image = image
+      @direct_projects = direct_projects
       unless image.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_.:\/@-]{0,254}\z/)
         raise ArgumentError, "Invalid project terminal image reference"
       end
@@ -51,7 +54,9 @@ module WorkspaceRunner
       raise ArgumentError, "Host files must be an array of project-relative paths" unless host_files.is_a?(Array)
 
       identity = @workspace.project_identity(project)
-      session_key = Digest::SHA256.hexdigest([@conversation_id, project, *identity].join("\0"))
+      direct = @direct_projects.include?(project)
+      session_owner = direct ? "direct" : @conversation_id
+      session_key = Digest::SHA256.hexdigest([session_owner, project, *identity].join("\0"))
       root = private_directory(File.join(File.realpath(@state_directory), "terminals"))
       session = private_directory(File.join(root, session_key))
       container_name = "zoe-terminal-#{Digest::SHA256.hexdigest(session)}"
@@ -62,9 +67,7 @@ module WorkspaceRunner
         endpoint = docker_endpoint
         Dir.mktmpdir("docker-", session) do |config|
           docker = ["docker", "--config", config, "--host", endpoint]
-          worktree = File.join(session, "project")
-          initialize_worktree(docker, session, worktree, project, identity) unless File.directory?(worktree)
-          mounts = []
+          worktree, mounts = prepare_project(docker, session, config, project, identity, direct:)
           unless host_files.empty?
             host_export = export_host_files(config, project, identity, host_files)
             mounts << bind_mount(host_export, "/host-files", readonly: true)
@@ -75,8 +78,8 @@ module WorkspaceRunner
           mounts << bind_mount(command_file, "/workspace-command.sh", readonly: true)
           ensure_project_identity(project, identity)
           result = run_container(docker, container_name, worktree,
-            ["timeout", "--kill-after=2", COMMAND_SECONDS.to_s, "/bin/sh", "/workspace-command.sh"], mounts:)
-          result.merge(git_context: GIT_CONTEXT)
+            ["timeout", "--kill-after=2", COMMAND_SECONDS.to_s, "/bin/sh", "/workspace-command.sh"], mounts:, direct:)
+          result.merge(git_context: direct ? DIRECT_CONTEXT : GIT_CONTEXT)
         end
       end
     end
@@ -100,6 +103,42 @@ module WorkspaceRunner
     def ensure_project_identity(project, identity)
       unless @workspace.project_identity(project) == identity
         raise Workspace::AccessDenied, "Workspace project changed during terminal setup"
+      end
+    end
+
+    def prepare_project(docker, session, config, project, identity, direct:)
+      if direct
+        path = @workspace.direct_project_path(project, identity:, state_directory: @state_directory)
+        return [path, protected_mounts(path, config)]
+      end
+
+      path = File.join(session, "project")
+      initialize_worktree(docker, session, path, project, identity) unless File.directory?(path)
+      [path, []]
+    end
+
+    def protected_mounts(project, config)
+      # Protect common local credentials while preserving normal Git metadata and project dotfiles.
+      paths = Dir.children(project).select { |name| name == ".env" || name.start_with?(".env.") }
+      paths -= [".env.example", ".env.sample", ".env.template"]
+      paths += [".kamal", "config/master.key", "config/credentials"]
+      paths << "storage" if File.file?(File.join(project, "bin/rails"))
+      empty_file = File.join(config, "empty-file")
+      File.write(empty_file, "")
+      File.chmod(0o444, empty_file)
+      empty_directory = File.join(config, "empty-directory")
+      Dir.mkdir(empty_directory, 0o755)
+      paths.filter_map do |relative|
+        target = File.join(project, relative)
+        stat = File.lstat(target)
+        unless !File.symlink?(File.dirname(target)) && (stat.file? || stat.directory?)
+          raise Workspace::AccessDenied, "Cannot protect #{relative} inside the direct project mount"
+        end
+
+        empty = stat.directory? ? empty_directory : empty_file
+        bind_mount(empty, "/project/#{relative}", readonly: true)
+      rescue Errno::ENOENT
+        nil
       end
     end
 
@@ -127,8 +166,8 @@ module WorkspaceRunner
       destination
     end
 
-    def run_container(docker, name, worktree, arguments, mounts: [])
-      result = execute(docker + docker_arguments(name, worktree, arguments, mounts:), TRANSPORT_SECONDS)
+    def run_container(docker, name, worktree, arguments, mounts: [], direct: false)
+      result = execute(docker + docker_arguments(name, worktree, arguments, mounts:, direct:), TRANSPORT_SECONDS)
       result
     ensure
       execute(docker + ["rm", "--force", name], CLEANUP_SECONDS) if result.nil? || result[:timed_out]
@@ -142,8 +181,8 @@ module WorkspaceRunner
       "unix://#{socket}"
     end
 
-    def docker_arguments(name, worktree, arguments, mounts:)
-      project_mount = bind_mount(worktree, "/project")
+    def docker_arguments(name, worktree, arguments, mounts:, direct:)
+      project_mount = bind_mount(worktree, "/project", non_recursive: direct)
       uid, gid = Process.euid.zero? ? [UNPRIVILEGED_ID, UNPRIVILEGED_ID] : [Process.euid, Process.egid]
       [
         "run", "--name", name, "--rm", "--pull=never", "--init", "--log-driver=none",
@@ -157,9 +196,10 @@ module WorkspaceRunner
       ]
     end
 
-    def bind_mount(source, target, readonly: false)
+    def bind_mount(source, target, readonly: false, non_recursive: false)
       options = ["type=bind", "source=#{source}", "target=#{target}"]
       options << "readonly" if readonly
+      options << "bind-recursive=disabled" if non_recursive
       options.map do |option|
         # Docker parses mount options as CSV.
         option.match?(/[",\r\n]/) ? %Q("#{option.gsub('"', '""')}") : option

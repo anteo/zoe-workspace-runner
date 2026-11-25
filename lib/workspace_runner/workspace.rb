@@ -64,7 +64,7 @@ module WorkspaceRunner
     end
 
     def initialize(root, state_directory:)
-      root_path = File.realpath(root)
+      root_path = @root_path = File.realpath(root)
       state_path = File.realpath(state_directory)
       if root_path == state_path || root_path.start_with?(File.join(state_path, ""))
         raise ArgumentError, "Run history directory must not contain the workspace root"
@@ -105,6 +105,25 @@ module WorkspaceRunner
           GitHistory.read(metadata, limit: limit, offset: offset).merge(project: project)
         end || raise(AccessDenied, "Git history requires a .git directory in the workstation project")
       end
+    end
+
+    def direct_project_path(project, identity:, state_directory:)
+      with_project(project, identity) do
+        path = File.realpath(File.join(@root_path, project))
+        stat = File.stat(path)
+        unless stat.directory? && [stat.dev, stat.ino] == identity
+          raise AccessDenied, "Project directory changed before the terminal could open it"
+        end
+
+        state_path = File.realpath(state_directory)
+        if path == state_path || state_path.start_with?(File.join(path, "")) || path.start_with?(File.join(state_path, ""))
+          raise AccessDenied, "Direct terminal access cannot overlap the runner's state directory"
+        end
+
+        path
+      end
+    rescue SystemCallError
+      raise AccessDenied, "Project directory is unavailable for direct terminal access"
     end
 
     def list(path)

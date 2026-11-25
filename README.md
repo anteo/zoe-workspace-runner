@@ -30,6 +30,7 @@ The MCP endpoint is `http://127.0.0.1:7331/mcp` by default. Each request authent
 | `WORKSPACE_RUNNER_STATE_DIR` | `.runner-state` in this repository |
 | `WORKSPACE_RUNNER_TIMEOUT` | 165 seconds of active work per task |
 | `WORKSPACE_RUNNER_TERMINAL_IMAGE` | `ruby:4.0.4-bookworm` |
+| `WORKSPACE_RUNNER_DIRECT_PROJECTS` | Empty. List project names separated by commas to give their terminals direct access. |
 
 ## Run at login on macOS
 
@@ -87,7 +88,9 @@ Start a local Docker daemon on the workstation and install the terminal image on
 docker pull ruby:4.0.4-bookworm
 ```
 
-The first terminal command for a project in an agent dialog imports the project's visible files and creates an initial Git commit. Each subsequent command in that dialog mounts the same private working tree in a fresh, network-isolated container. Files, Git branches, staged changes and commits survive new tasks and runner restarts. Each command starts a new shell in the project root. A different dialog has its own working tree.
+By default, the first terminal command for a project in an agent dialog imports the project's visible files and creates an initial Git commit. Each subsequent command in that dialog mounts the same private working tree in a fresh, network-isolated container. Files, Git branches, staged changes and commits survive new tasks and runner restarts. Each command starts a new shell in the project root. A different dialog has its own working tree.
+
+Set `WORKSPACE_RUNNER_DIRECT_PROJECTS=zoe-ai` in the runner's `.env` and restart the service to use the original `zoe-ai` directory and Git repository for terminal commands. Both file tools and shell commands then save changes to the workstation project. The container still runs with networking disabled. It mounts only the selected project, with common credential paths such as `.env`, `.kamal` and `config/master.key` covered by empty read-only mounts. Rails projects also mask top-level `storage`. Other files in that directory, including most hidden files and Git history, are accessible. Enable direct access for projects whose contents may be sent to the model. Any earlier dialog checkout remains on disk.
 
 Working trees are stored under `terminals/` in `WORKSPACE_RUNNER_STATE_DIR`. Keep that directory with the conversation history when backing up the runner. The initial import size limit applies when creating the working tree. Later changes consume disk space on the workstation.
 
