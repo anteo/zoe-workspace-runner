@@ -201,6 +201,22 @@ class ProjectTerminalTest < Minitest::Test
     assert_match(/overlap the runner's state directory/, error.message)
   end
 
+  def test_read_only_access_mounts_the_original_without_building_a_snapshot
+    state = File.join(@temporary, "read-only-state")
+    Dir.mkdir(state)
+    workspace = WorkspaceRunner::Workspace.new(@root, state_directory: state)
+    terminal = RecordingTerminal.new(workspace, state_directory: state, conversation_id: @conversation_id,
+      direct_projects: ["app"], read_only_projects: ["app"])
+
+    result = terminal.run("app", "pwd")
+
+    assert_equal [File.realpath(@project)], terminal.worktrees
+    assert_includes terminal.arguments, "type=bind,source=#{File.realpath(@project)},target=/project,readonly,bind-recursive=disabled"
+    assert_equal WorkspaceRunner::ProjectTerminal::READ_ONLY_CONTEXT, result.fetch(:git_context)
+  ensure
+    workspace&.close
+  end
+
   def test_direct_access_writes_to_the_original_project_and_masks_local_credentials
     terminal_class = WorkspaceRunner::ProjectTerminal
     state = File.join(@temporary, "direct-state")

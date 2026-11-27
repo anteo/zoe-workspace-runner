@@ -21,6 +21,7 @@ module WorkspaceRunner
     UUID = /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/
     GIT_CONTEXT = "Git starts from a filtered project snapshot. Files, changes, and Git history persist for this conversation and project. The terminal worktree and host workspace files are independent."
     DIRECT_CONTEXT = "This terminal uses the original workstation project and its Git repository. File and Git changes take effect on the workstation."
+    READ_ONLY_CONTEXT = "This terminal mounts the original workstation project read-only. Use /tmp for temporary files."
 
     BOOTSTRAP = <<~SH.freeze
       set -eu
@@ -32,7 +33,8 @@ module WorkspaceRunner
     SH
 
     def initialize(workspace, state_directory:, conversation_id:, image: ENV.fetch("WORKSPACE_RUNNER_TERMINAL_IMAGE", DEFAULT_IMAGE),
-                   direct_projects: ENV.fetch("WORKSPACE_RUNNER_DIRECT_PROJECTS", "").split(",").map(&:strip))
+                   direct_projects: ENV.fetch("WORKSPACE_RUNNER_DIRECT_PROJECTS", "").split(",").map(&:strip),
+                   read_only_projects: ENV.fetch("WORKSPACE_RUNNER_READ_ONLY_PROJECTS", "").split(",").map(&:strip))
       @workspace = workspace
       unless conversation_id.is_a?(String) && conversation_id.ascii_only? && UUID.match?(conversation_id)
         raise ArgumentError, "Invalid workspace conversation ID"
@@ -42,6 +44,7 @@ module WorkspaceRunner
       @state_directory = state_directory
       @image = image
       @direct_projects = direct_projects
+      @read_only_projects = read_only_projects
       unless image.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_.:\/@-]{0,254}\z/)
         raise ArgumentError, "Invalid project terminal image reference"
       end
@@ -54,7 +57,8 @@ module WorkspaceRunner
       raise ArgumentError, "Host files must be an array of project-relative paths" unless host_files.is_a?(Array)
 
       identity = @workspace.project_identity(project)
-      direct = @direct_projects.include?(project)
+      read_only = @read_only_projects.include?(project)
+      direct = read_only || @direct_projects.include?(project)
       session_owner = direct ? "direct" : @conversation_id
       session_key = Digest::SHA256.hexdigest([session_owner, project, *identity].join("\0"))
       root = private_directory(File.join(File.realpath(@state_directory), "terminals"))
@@ -78,8 +82,15 @@ module WorkspaceRunner
           mounts << bind_mount(command_file, "/workspace-command.sh", readonly: true)
           ensure_project_identity(project, identity)
           result = run_container(docker, container_name, worktree,
-            ["timeout", "--kill-after=2", COMMAND_SECONDS.to_s, "/bin/sh", "/workspace-command.sh"], mounts:, direct:)
-          result.merge(git_context: direct ? DIRECT_CONTEXT : GIT_CONTEXT)
+            ["timeout", "--kill-after=2", COMMAND_SECONDS.to_s, "/bin/sh", "/workspace-command.sh"], mounts:, direct:, read_only:)
+          git_context = if read_only
+            READ_ONLY_CONTEXT
+          elsif direct
+            DIRECT_CONTEXT
+          else
+            GIT_CONTEXT
+          end
+          result.merge(git_context:)
         end
       end
     end
@@ -166,8 +177,8 @@ module WorkspaceRunner
       destination
     end
 
-    def run_container(docker, name, worktree, arguments, mounts: [], direct: false)
-      result = execute(docker + docker_arguments(name, worktree, arguments, mounts:, direct:), TRANSPORT_SECONDS)
+    def run_container(docker, name, worktree, arguments, mounts: [], direct: false, read_only: false)
+      result = execute(docker + docker_arguments(name, worktree, arguments, mounts:, direct:, read_only:), TRANSPORT_SECONDS)
       result
     ensure
       execute(docker + ["rm", "--force", name], CLEANUP_SECONDS) if result.nil? || result[:timed_out]
@@ -181,8 +192,8 @@ module WorkspaceRunner
       "unix://#{socket}"
     end
 
-    def docker_arguments(name, worktree, arguments, mounts:, direct:)
-      project_mount = bind_mount(worktree, "/project", non_recursive: direct)
+    def docker_arguments(name, worktree, arguments, mounts:, direct:, read_only:)
+      project_mount = bind_mount(worktree, "/project", readonly: read_only, non_recursive: direct)
       uid, gid = Process.euid.zero? ? [UNPRIVILEGED_ID, UNPRIVILEGED_ID] : [Process.euid, Process.egid]
       [
         "run", "--name", name, "--rm", "--pull=never", "--init", "--log-driver=none",
