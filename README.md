@@ -67,6 +67,8 @@ A task can contain up to 128 KiB of UTF-8 text. For exact file contents, give th
 
 Both tools return `runner_id`, `conversation_id`, `run_id`, `status`, `events`, `last_sequence`, and `history_truncated` in `structuredContent`. The same snapshot is available as JSON text. Events are ordered by `sequence` and include `type`, `message`, `at`, and optional `details`. Pass the last seen sequence as `after` to fetch incremental events. Terminal snapshots always include `result` for `completed` or `error` for `failed`, even after the last event has been consumed.
 
+Tool call events include the tool name, call ID, and a bounded preview of the arguments. Result events use the same call ID and report success. For shell commands, result events also report the exit code and whether the command timed out. Zoe uses these events to show commands and paths as the agent works.
+
 ## Workspace and history
 
 The model can list directories, read numbered lines, search for literal text, create and edit UTF-8 files, create directories, and move, rename, or delete files. File creation and moves require an unused destination path. Edits replace a single exact text match. To share a project outside the configured root, create a visible symbolic link to its directory directly under the root. The runner registers these links at startup and lists them with a trailing `/`. Use the link name in workspace-relative paths. Restart the runner to add or retarget a project link. Removing a link revokes access through that name.
