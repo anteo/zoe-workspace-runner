@@ -46,6 +46,8 @@ class RunnerTest < Minitest::Test
       @workspace.list(".").fetch(:entries)
     assert_raises(WorkspaceRunner::Workspace::AccessDenied) { @workspace.list("external-dir") }
     assert_raises(WorkspaceRunner::Workspace::AccessDenied) { @workspace.search("external-dir", "Outside") }
+    File.write(File.join(@root, "empty.txt"), "")
+    assert_empty @workspace.read("empty.txt").fetch(:lines)
     assert_empty @workspace.search(".", "Outside").fetch(:matches)
     assert_equal [{ number: 2, text: "The fixture code is PINE-748." }],
       @workspace.read("README.md", start_line: 2, lines: 1).fetch(:lines)

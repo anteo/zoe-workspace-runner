@@ -513,7 +513,7 @@ module WorkspaceRunner
         raise AccessDenied, "Only regular text files up to #{MAX_READ_BYTES} bytes can be read"
       end
 
-      content = file.read(MAX_READ_BYTES + 1).to_s.force_encoding(Encoding::UTF_8)
+      content = (file.read(MAX_READ_BYTES + 1) || +"").force_encoding(Encoding::UTF_8)
       unless content.bytesize <= MAX_READ_BYTES && content.valid_encoding? && !content.include?("\0")
         raise AccessDenied, "File is not bounded UTF-8 text"
       end
