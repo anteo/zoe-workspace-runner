@@ -329,7 +329,9 @@ class RunnerTest < Minitest::Test
     assert_equal "completed", progress.fetch("status"), recorded_run(run_id).inspect
     assert_equal %w[status tool_call tool_result result], progress.fetch("events").map { |event| event.fetch("type") }
     assert_equal "read_file", progress.fetch("events")[1].dig("details", "tool")
-    refute_includes JSON.generate(progress.fetch("events")), "README.md"
+    assert_equal({ "path" => "README.md" }, progress.fetch("events")[1].dig("details", "arguments"))
+    assert_equal "call-1", progress.fetch("events")[1].dig("details", "tool_call_id")
+    assert_equal "call-1", progress.fetch("events")[2].dig("details", "tool_call_id")
     refute_includes JSON.generate(progress.fetch("events")), "PINE-748"
     assert_equal "The fixture code is PINE-748 (README.md:2).", progress.fetch("result")
     assert_equal [], call_tool("get_task", { run_id: run_id, after: progress.fetch("last_sequence") }).fetch("events")
@@ -415,7 +417,11 @@ class RunnerTest < Minitest::Test
       assert_equal "Create", wait_for_task(first).fetch("result")
       conversation_id = first.fetch("conversation_id")
       followup = call_tool("start_task", { task: "Read notes.txt with README.md staged", conversation_id: conversation_id })
-      assert_equal "Read", wait_for_task(followup).fetch("result")
+      progress = wait_for_task(followup)
+      assert_equal "Read", progress.fetch("result")
+      shell_call = progress.fetch("events").find { |event| event.fetch("type") == "tool_call" }
+      assert_equal({ "project" => "app", "command" => "cat notes.txt", "host_files" => ["README.md"] },
+        shell_call.dig("details", "arguments"))
       unrelated = call_tool("start_task", { task: "List the files" })
       assert_equal "New", wait_for_task(unrelated).fetch("result")
 

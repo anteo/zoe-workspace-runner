@@ -227,15 +227,22 @@ module WorkspaceRunner
 
       on :before_tool do |call|
         tool = call.tool.tool_name
+        arguments = call.input.transform_values do |value|
+          case value
+          when String then value.length > 4_096 ? "#{value[0, 4_096]}…" : value
+          when Array then value.first(32).map { |item| item.to_s[0, 512] }
+          else value
+          end
+        end
         context.fetch(:record).call(
-          type: "tool_call", message: "Calling #{tool}", details: { tool: tool }
+          type: "tool_call", message: "Calling #{tool}", details: { tool: tool, tool_call_id: call.id, arguments: arguments }
         )
       end
 
       on :after_tool do |call, result|
         tool = call.tool&.tool_name || "unknown tool"
         success = result.status == :ok
-        details = { tool: tool }
+        details = { tool: tool, tool_call_id: call.id }
         if success && call.tool == RunCommand
           details.merge!(result.output.slice(:exit_status, :timed_out))
           success = details[:exit_status] == 0 && !details[:timed_out]
